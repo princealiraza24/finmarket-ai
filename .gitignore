@@ -1,0 +1,26 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Secrets: never commit real environment files
+.env
+.env.*
+!.env.example
+
+# Local data, trained models and logs
+*.db
+*.pkl
+*.log
+backend/models_store/
+
+# Node
+node_modules/
+dist/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

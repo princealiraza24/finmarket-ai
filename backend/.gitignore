@@ -1,0 +1,7 @@
+venv/
+.env
+*.db
+*.pkl
+*.log
+__pycache__/
+models_store/

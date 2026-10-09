@@ -1,0 +1,113 @@
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+from database import get_db
+from auth import get_current_user
+from models import Prediction, User
+from services.data_fetcher import get_instrument_id
+from services.ml_model import ml_model
+
+router = APIRouter()
+
+
+class TrainRequest(BaseModel):
+    symbol: str
+    interval: str = "1d"
+    period: str = "2y"
+
+
+@router.post("/train")
+async def train_model(
+    data: TrainRequest,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """
+    Train (or retrain) the ML model for a given symbol and interval.
+    This may take 5-15 seconds depending on the dataset size.
+    """
+    symbol = data.symbol.upper()
+    try:
+        metrics = await ml_model.train(symbol, data.interval, data.period, db)
+        return {
+            "status": "success",
+            "symbol": symbol,
+            "interval": data.interval,
+            "metrics": metrics,
+        }
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Training failed: {str(e)}")
+
+
+@router.get("/predict/{symbol}")
+async def predict(
+    symbol: str,
+    interval: str = Query("1d"),
+    period: str = Query("2y"),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """
+    Get the ML prediction signal for the latest bar of a symbol.
+    Returns: BUY, SELL, or HOLD with confidence score.
+    """
+    symbol = symbol.upper()
+    try:
+        result = await ml_model.predict(symbol, interval, period, db)
+
+        # Persist the signal in the `predictions` table (audit trail for the report)
+        instrument_id = await get_instrument_id(symbol, db)
+        if instrument_id is not None and "signal" in result:
+            db.add(Prediction(
+                instrument_id=instrument_id,
+                timestamp=datetime.now(timezone.utc),
+                model_version="rf_v1",
+                prediction=result["signal"],
+                confidence=result.get("confidence", 0.0),
+            ))
+            await db.commit()
+
+        return {"symbol": symbol, "interval": interval, **result}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Prediction failed: {str(e)}")
+
+
+@router.get("/feature-importance/{symbol}")
+async def feature_importance(
+    symbol: str,
+    interval: str = Query("1d"),
+    period: str = Query("2y"),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """
+    Return feature importances for the trained model (for chart display).
+    """
+    symbol = symbol.upper()
+    try:
+        result = await ml_model.predict(symbol, interval, period, db)
+        importances = result.get("feature_importances", {})
+        # Sort by importance descending
+        sorted_items = sorted(importances.items(), key=lambda x: x[1], reverse=True)
+        return {
+            "symbol": symbol,
+            "interval": interval,
+            "features": [{"name": k, "importance": v} for k, v in sorted_items],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/model-status/{symbol}")
+async def model_status(
+    symbol: str,
+    interval: str = Query("1d"),
+    _: User = Depends(get_current_user),
+):
+    """Check whether a trained model exists for a symbol/interval."""
+    symbol = symbol.upper()
+    exists = ml_model.model_exists(symbol, interval)
+    return {"symbol": symbol, "interval": interval, "model_trained": exists}
