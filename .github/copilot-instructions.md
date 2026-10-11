@@ -36,3 +36,6 @@ Database: fyp_market_dev. Backend on port 8001. Frontend on port 5174.
   addCandlestickSeries and addLineSeries methods no longer exist.
 - FastAPI validation errors return detail as a list; the frontend uses errorMessage().
 - Existing API paths and response shapes must keep working. Add, do not rename.
+10. Run Python only with backend\venv\Scripts\python.exe (for example: python -m pytest from the backend folder with that venv). Never use the system Python.
+11. Never assign to environment variables to check them, and never set TEST_DATABASE_URL or DATABASE_URL yourself. If a variable is missing, stop and tell me.
+12. If you cannot run the tests, say so plainly. Do not say a fix is validated unless pytest ran and passed.
