@@ -1,5 +1,6 @@
 import asyncio
 import os
+import uuid
 import numpy as np
 import pandas as pd
 import joblib
@@ -16,6 +17,29 @@ MODELS_DIR = Path(__file__).parent.parent / "models_store"
 MODELS_DIR.mkdir(exist_ok=True)
 
 CONFIDENCE_THRESHOLD = 0.55
+
+
+# One lock per model file, so two simultaneous requests (the dashboard often sends
+# the same request twice) never train or read the same model at the same moment.
+_locks: dict[str, asyncio.Lock] = {}
+
+
+def _lock_for(path: Path) -> asyncio.Lock:
+    return _locks.setdefault(str(path), asyncio.Lock())
+
+
+def _save_model(pipeline, path: Path) -> None:
+    """
+    Save atomically: write to a uniquely named temporary file first, then rename it
+    over the real file. A reader therefore sees either the old complete model or the
+    new complete model, never a half-written file.
+    """
+    tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        joblib.dump(pipeline, tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _model_path(symbol: str, interval: str) -> Path:
@@ -175,22 +199,32 @@ class FinancialMLModel:
 
         # Save model
         path = _model_path(symbol, interval)
-        await loop.run_in_executor(None, joblib.dump, pipeline, str(path))
+        await loop.run_in_executor(None, _save_model, pipeline, path)
 
         return metrics
 
+    async def _load_or_train(self, symbol: str, interval: str, period: str, db: AsyncSession):
+        """
+        Return a usable model. Trains one if none exists, and also rebuilds one if the
+        saved file is corrupted or unreadable (for example after a crash mid-save).
+        """
+        path = _model_path(symbol, interval)
+        loop = asyncio.get_running_loop()
+
+        async with _lock_for(path):
+            if path.exists():
+                try:
+                    return await loop.run_in_executor(None, joblib.load, str(path))
+                except Exception:
+                    path.unlink(missing_ok=True)   # bad file: delete it and retrain
+            await self.train(symbol, interval, period, db)
+            return await loop.run_in_executor(None, joblib.load, str(path))
+
     async def predict(self, symbol: str, interval: str, period: str, db: AsyncSession) -> dict:
         """Load (or train if missing) the model and predict the signal for the latest bar."""
-        path = _model_path(symbol, interval)
+        loop = asyncio.get_running_loop()
 
-        loop = asyncio.get_event_loop()
-
-        if not path.exists():
-            # Auto-train if no model exists yet
-            await self.train(symbol, interval, period, db)
-
-        # Load model in thread pool
-        pipeline = await loop.run_in_executor(None, joblib.load, str(path))
+        pipeline = await self._load_or_train(symbol, interval, period, db)
 
         df = await fetch_and_store(symbol, interval, period, db)
         if df.empty:
