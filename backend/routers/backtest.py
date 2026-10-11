@@ -19,9 +19,20 @@ class BacktestRequest(BaseModel):
     period: str = "2y"
     initial_capital: float = Field(10000.0, gt=0)
     risk_pct: float = Field(1.0, gt=0, le=10)
+    fee_pct: float = Field(0.0, ge=0, le=10)
+    slippage_pct: float = Field(0.0, ge=0, le=10)
+    max_leverage: float = Field(1.0, gt=0, le=20)
 
 
-def _run_backtest(df: pd.DataFrame, initial_capital: float, risk_pct: float) -> dict:
+def _run_backtest(
+    df: pd.DataFrame,
+    initial_capital: float,
+    risk_pct: float,
+    fee_pct: float = 0.0,
+    slippage_pct: float = 0.0,
+    max_leverage: float = 1.0,
+    interval: str = "1d",
+) -> dict:
     """
     Signal-based backtest of a MACD momentum strategy with ATR risk control.
 
@@ -34,6 +45,7 @@ def _run_backtest(df: pd.DataFrame, initial_capital: float, risk_pct: float) -> 
                    2 x ATR from entry, so units = risk_amount / (2 x ATR).
     """
     close = df["close"].astype(float).reset_index(drop=True)
+    open_prices = df["open"].astype(float).reset_index(drop=True)
     high = df["high"].astype(float).reset_index(drop=True)
     low = df["low"].astype(float).reset_index(drop=True)
     timestamps = df["timestamp"].reset_index(drop=True)
@@ -43,32 +55,56 @@ def _run_backtest(df: pd.DataFrame, initial_capital: float, risk_pct: float) -> 
     hist = hist.reset_index(drop=True)
     atr_vals = compute_atr(high, low, close, 14).reset_index(drop=True)
 
-    equity = initial_capital
+    cash = initial_capital
     position = None
     trades: list[dict] = []
     equity_curve: list[dict] = []
+    pending_action = None
 
     start_idx = 30  # leave room for indicator warm-up
 
-    def close_position(price, ts_str, reason):
-        nonlocal equity, position
-        pnl = (price - position["entry"]) * position["units"]
-        equity += pnl
+    def execution_price(price: float, side: str) -> float:
+        factor = 1 + slippage_pct / 100 if side == "buy" else 1 - slippage_pct / 100
+        return price * factor
+
+    def close_position(price, timestamp, reason):
+        nonlocal cash, position
+        fill = execution_price(price, "sell")
+        notional = fill * position["units"]
+        exit_fee = notional * fee_pct / 100
+        cash += notional - exit_fee
+        pnl = cash - position["cash_before_entry"]
         trades.append({
-            "entry_date": position["entry_date"],
-            "exit_date": ts_str,
+            "entry_date": position["entry_timestamp"],
+            "exit_date": timestamp,
+            "entry_timestamp": position["entry_timestamp"],
+            "exit_timestamp": timestamp,
             "entry_price": round(position["entry"], 5),
-            "exit_price": round(price, 5),
+            "exit_price": round(fill, 5),
             "units": round(position["units"], 4),
             "pnl": round(pnl, 2),
-            "pnl_pct": round((price / position["entry"] - 1) * 100, 3),
+            "pnl_pct": round(pnl / position["cash_before_entry"] * 100, 3),
             "exit_reason": reason,
         })
         position = None
 
+    def marked_equity(price: float) -> float:
+        return cash if position is None else cash + position["units"] * price
+
+    benchmark_units = 0.0
+    benchmark_cash = initial_capital
+
     for i in range(start_idx, len(close)):
+        bar_open = float(open_prices.iloc[i])
         price = float(close.iloc[i])
-        ts_str = str(timestamps.iloc[i])[:10]
+        timestamp = timestamps.iloc[i]
+        timestamp_str = timestamp.isoformat() if hasattr(timestamp, "isoformat") else str(timestamp)
+
+        if benchmark_units == 0:
+            benchmark_entry = execution_price(bar_open, "buy")
+            benchmark_units = initial_capital / benchmark_entry
+            benchmark_cash = initial_capital - benchmark_entry * benchmark_units * (1 + fee_pct / 100)
+        benchmark_equity = benchmark_cash + benchmark_units * price
 
         rsi_val = rsi_vals.iloc[i]
         hist_now = hist.iloc[i]
@@ -76,45 +112,70 @@ def _run_backtest(df: pd.DataFrame, initial_capital: float, risk_pct: float) -> 
         atr_val = atr_vals.iloc[i]
 
         if pd.isna(rsi_val) or pd.isna(hist_now) or pd.isna(hist_prev) or pd.isna(atr_val):
-            equity_curve.append({"date": ts_str, "equity": round(equity, 2)})
+            equity_curve.append({
+                "date": timestamp_str,
+                "timestamp": timestamp_str,
+                "equity": round(marked_equity(price), 2),
+                "benchmark": round(max(benchmark_equity, 0), 2),
+            })
             continue
 
-        # --- ATR stop-loss takes priority ---
-        if position is not None and price <= position["stop"]:
-            close_position(price, ts_str, "stop_loss")
-            equity_curve.append({"date": ts_str, "equity": round(max(equity, 0), 2)})
-            continue
+        # Signals generated on this bar are applied to the next bar's open.
+        if pending_action == "entry" and position is None and atr_val > 0:
+            entry = execution_price(bar_open, "buy")
+            equity_before_entry = marked_equity(bar_open)
+            stop_distance = atr_val * 2.0
+            risk_amount = equity_before_entry * (risk_pct / 100)
+            units = risk_amount / stop_distance
+            max_value = equity_before_entry * max_leverage
+            units = min(units, max_value / (entry * (1 + fee_pct / 100))) if entry > 0 else 0
+            entry_fee = entry * units * fee_pct / 100
+            if units > 0:
+                cash -= entry * units + entry_fee
+                position = {
+                    "entry": entry,
+                    "entry_timestamp": timestamp_str,
+                    "stop": entry - stop_distance,
+                    "units": units,
+                    "cash_before_entry": equity_before_entry,
+                }
+        elif pending_action == "signal_exit" and position is not None:
+            close_position(bar_open, timestamp_str, "signal")
+        pending_action = None
 
-        if position is None:
-            # Bullish MACD crossover -> enter long
-            if hist_prev <= 0 < hist_now and atr_val > 0:
-                stop_distance = atr_val * 2.0
-                risk_amount = equity * (risk_pct / 100)
-                units = risk_amount / stop_distance
-                if units > 0:
-                    position = {
-                        "entry": price,
-                        "entry_date": ts_str,
-                        "stop": price - stop_distance,
-                        "units": units,
-                    }
-        else:
-            # Bearish crossover or overbought -> exit
-            if hist_prev >= 0 > hist_now or rsi_val > 70:
-                close_position(price, ts_str, "signal")
+        # Stops use the bar low and fill at the stop, unless the bar gapped below it.
+        if position is not None and float(low.iloc[i]) <= position["stop"]:
+            stop_fill = bar_open if bar_open <= position["stop"] else position["stop"]
+            close_position(stop_fill, timestamp_str, "stop_loss")
 
-        equity_curve.append({"date": ts_str, "equity": round(max(equity, 0), 2)})
+        current_equity = marked_equity(price)
+        equity_curve.append({
+            "date": timestamp_str,
+            "timestamp": timestamp_str,
+            "equity": round(max(current_equity, 0), 2),
+            "benchmark": round(max(benchmark_equity, 0), 2),
+        })
+
+        if position is None and hist_prev <= 0 < hist_now and atr_val > 0:
+            pending_action = "entry"
+        elif position is not None and (hist_prev >= 0 > hist_now or rsi_val > 70):
+            pending_action = "signal_exit"
 
     # Close any position still open at the end of the period
     if position is not None:
-        close_position(float(close.iloc[-1]), str(timestamps.iloc[-1])[:10], "end_of_period")
+        final_timestamp = timestamps.iloc[-1]
+        final_timestamp_str = final_timestamp.isoformat() if hasattr(final_timestamp, "isoformat") else str(final_timestamp)
+        close_position(float(close.iloc[-1]), final_timestamp_str, "end_of_period")
+        if equity_curve:
+            equity_curve[-1]["equity"] = round(max(cash, 0), 2)
 
     # Compute metrics
     total_trades = len(trades)
     winning = [t for t in trades if t["pnl"] > 0]
     win_rate = len(winning) / total_trades if total_trades > 0 else 0
 
-    total_return_pct = ((equity - initial_capital) / initial_capital) * 100
+    final_equity = cash if position is None else marked_equity(float(close.iloc[-1]))
+    total_return_pct = ((final_equity - initial_capital) / initial_capital) * 100
 
     # Max drawdown
     eq_values = [e["equity"] for e in equity_curve]
@@ -132,15 +193,23 @@ def _run_backtest(df: pd.DataFrame, initial_capital: float, risk_pct: float) -> 
     sharpe = 0.0
     if len(eq_values) > 2:
         eq_arr = np.array(eq_values, dtype=float)
-        daily_returns = np.diff(eq_arr) / eq_arr[:-1]
-        daily_returns = daily_returns[~np.isnan(daily_returns)]
-        if len(daily_returns) > 1 and daily_returns.std() > 0:
-            sharpe = float((daily_returns.mean() / daily_returns.std()) * np.sqrt(252))
+        returns = np.diff(eq_arr) / eq_arr[:-1]
+        returns = returns[~np.isnan(returns)]
+        annualisation = {"1d": 252, "1h": 252 * 6.5, "15m": 252 * 26, "5m": 252 * 78,
+                         "1wk": 52}.get(interval, 252)
+        if len(returns) > 1 and returns.std() > 0:
+            sharpe = float((returns.mean() / returns.std()) * np.sqrt(annualisation))
+
+    profits = sum(t["pnl"] for t in trades if t["pnl"] > 0)
+    losses = abs(sum(t["pnl"] for t in trades if t["pnl"] < 0))
+    benchmark_return_pct = 0.0
+    if equity_curve:
+        benchmark_return_pct = (equity_curve[-1]["benchmark"] / initial_capital - 1) * 100
 
     return {
         "metrics": {
             "initial_capital": initial_capital,
-            "final_equity": round(equity, 2),
+            "final_equity": round(final_equity, 2),
             "total_return_pct": round(total_return_pct, 2),
             "total_trades": total_trades,
             "winning_trades": len(winning),
@@ -148,9 +217,24 @@ def _run_backtest(df: pd.DataFrame, initial_capital: float, risk_pct: float) -> 
             "win_rate": round(win_rate * 100, 1),
             "max_drawdown_pct": round(max_dd * 100, 2),
             "sharpe_ratio": round(sharpe, 3),
+            "profit_factor": round(profits / losses, 3) if losses else (0.0 if not profits else None),
+            "average_trade": round(sum(t["pnl"] for t in trades) / total_trades, 2) if total_trades else 0.0,
+            "benchmark_return_pct": round(benchmark_return_pct, 2),
         },
         "equity_curve": equity_curve,
         "trades": trades,
+        "benchmark_curve": [
+            {"timestamp": point["timestamp"], "date": point["date"], "equity": point["benchmark"]}
+            for point in equity_curve
+        ],
+        "assumptions": {
+            "execution": "signals and non-stop exits execute at the next bar open",
+            "stop_loss": "stop fills at the stop price, or at the bar open when the bar gaps below it",
+            "fee_pct_per_side": fee_pct,
+            "slippage_pct_per_side": slippage_pct,
+            "max_leverage": max_leverage,
+            "sharpe_annualisation_bars": {"1d": 252, "1h": 1638, "15m": 6552, "5m": 19656, "1wk": 52}.get(interval, 252),
+        },
     }
 
 
@@ -179,7 +263,8 @@ async def run_backtest(
     loop = asyncio.get_event_loop()
     try:
         result = await loop.run_in_executor(
-            None, _run_backtest, df, data.initial_capital, data.risk_pct
+            None, _run_backtest, df, data.initial_capital, data.risk_pct,
+            data.fee_pct, data.slippage_pct, data.max_leverage, data.interval
         )
         return {"symbol": symbol, "interval": data.interval, "period": data.period, **result}
     except Exception as e:

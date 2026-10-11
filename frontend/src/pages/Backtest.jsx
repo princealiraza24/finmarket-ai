@@ -17,6 +17,9 @@ export default function Backtest() {
     period: '2y',
     initial_capital: 10000,
     risk_pct: 1,
+    fee_pct: 0,
+    slippage_pct: 0,
+    max_leverage: 1,
   })
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
@@ -34,6 +37,9 @@ export default function Backtest() {
         ...form,
         initial_capital: parseFloat(form.initial_capital),
         risk_pct: parseFloat(form.risk_pct),
+        fee_pct: parseFloat(form.fee_pct),
+        slippage_pct: parseFloat(form.slippage_pct),
+        max_leverage: parseFloat(form.max_leverage),
       })
       setResult(data)
     } catch (err) {
@@ -107,6 +113,18 @@ export default function Backtest() {
               <label className="label">Risk Per Trade (%)</label>
               <input className="input-field" name="risk_pct" type="number" min="0.1" max="10" step="0.1" value={form.risk_pct} onChange={handleChange} />
             </div>
+            <div>
+              <label className="label">Fee Per Side (%)</label>
+              <input className="input-field" name="fee_pct" type="number" min="0" max="10" step="0.01" value={form.fee_pct} onChange={handleChange} />
+            </div>
+            <div>
+              <label className="label">Slippage Per Side (%)</label>
+              <input className="input-field" name="slippage_pct" type="number" min="0" max="10" step="0.01" value={form.slippage_pct} onChange={handleChange} />
+            </div>
+            <div>
+              <label className="label">Max Leverage (x)</label>
+              <input className="input-field" name="max_leverage" type="number" min="1" max="20" step="0.1" value={form.max_leverage} onChange={handleChange} />
+            </div>
           </div>
 
           <button className="btn-primary" type="submit" disabled={loading} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -140,6 +158,9 @@ export default function Backtest() {
             <MetricCard label="Total Trades" value={metrics.total_trades} icon={BarChart2} />
             <MetricCard label="Max Drawdown" value={`-${metrics.max_drawdown_pct}%`} color="#ef4444" />
             <MetricCard label="Sharpe Ratio" value={metrics.sharpe_ratio.toFixed(2)} color={metrics.sharpe_ratio >= 1 ? '#22c55e' : metrics.sharpe_ratio >= 0 ? '#f59e0b' : '#ef4444'} />
+            <MetricCard label="Profit Factor" value={metrics.profit_factor == null ? '∞' : metrics.profit_factor.toFixed(2)} />
+            <MetricCard label="Average Trade" value={`$${metrics.average_trade.toFixed(2)}`} color={metrics.average_trade >= 0 ? '#22c55e' : '#ef4444'} />
+            <MetricCard label="Buy & Hold" value={`${metrics.benchmark_return_pct >= 0 ? '+' : ''}${metrics.benchmark_return_pct}%`} />
             <MetricCard label="Winners" value={metrics.winning_trades} color="#22c55e" />
             <MetricCard label="Losers" value={metrics.losing_trades} color="#ef4444" />
           </div>
@@ -173,8 +194,17 @@ export default function Backtest() {
                     type="monotone" dataKey="equity" stroke="#6366f1" strokeWidth={2}
                     fill="url(#equityGrad)"
                   />
+                  <Area
+                    type="monotone" dataKey="benchmark" stroke="#f59e0b" strokeWidth={2}
+                    strokeDasharray="5 5" fill="none" name="Buy & Hold"
+                  />
                 </AreaChart>
               </ResponsiveContainer>
+              {result.assumptions && (
+                <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 8 }}>
+                  Fees: {result.assumptions.fee_pct_per_side}% per side · Slippage: {result.assumptions.slippage_pct_per_side}% per side · Max leverage: {result.assumptions.max_leverage}x
+                </div>
+              )}
             </div>
           )}
 

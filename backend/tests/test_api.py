@@ -137,3 +137,26 @@ async def test_market_ohlcv_uses_mocked_candles(authenticated_client):
     assert response.status_code == 200
     assert body["count"] == 140
     assert body["data"][0]["open"] == 99.8
+
+
+@pytest.mark.asyncio
+async def test_backtest_preserves_existing_fields_and_adds_assumptions(authenticated_client):
+    # Proves the backtest API accepts cost/leverage controls and keeps additive response fields.
+    response = await authenticated_client.post(
+        "/backtest/run",
+        json={
+            "symbol": "AAPL",
+            "interval": "1d",
+            "period": "1y",
+            "initial_capital": 10000,
+            "risk_pct": 1,
+            "fee_pct": 0.1,
+            "slippage_pct": 0.05,
+            "max_leverage": 1,
+        },
+    )
+    body = response.json()
+    assert response.status_code == 200
+    assert {"metrics", "equity_curve", "trades"}.issubset(body)
+    assert {"benchmark_curve", "assumptions"}.issubset(body)
+    assert body["assumptions"]["fee_pct_per_side"] == 0.1
