@@ -4,6 +4,7 @@ import uuid
 import numpy as np
 import pandas as pd
 import joblib
+import logging
 from pathlib import Path
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.preprocessing import StandardScaler
@@ -12,11 +13,27 @@ from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_sc
 from sqlalchemy.ext.asyncio import AsyncSession
 from services.data_fetcher import fetch_and_store
 from services.indicators import rsi, macd, bollinger_bands, atr
+from services import persistence
 
 MODELS_DIR = Path(__file__).parent.parent / "models_store"
 MODELS_DIR.mkdir(exist_ok=True)
+logger = logging.getLogger(__name__)
 
 CONFIDENCE_THRESHOLD = 0.55
+
+
+async def _safe_rollback(db) -> None:
+    """
+    Roll back a failed database save so the session stays usable.
+    The rollback itself must never break training: there may be no database session at all
+    (db is None, e.g. in unit tests), or the rollback itself may fail.
+    """
+    if db is None:
+        return
+    try:
+        await db.rollback()
+    except Exception:
+        logger.exception("Rollback failed")
 
 
 # One lock per model file, so two simultaneous requests (the dashboard often sends
@@ -200,6 +217,17 @@ class FinancialMLModel:
         # Save model
         path = _model_path(symbol, interval)
         await loop.run_in_executor(None, _save_model, pipeline, path)
+        # Saving the run to the database is best-effort: a storage problem must never
+        # break training or the AI signal. With no database session, there is nothing to save.
+        if db is not None:
+            try:
+                feature_frame, _ = _engineer_features(df)
+                await persistence.persist_training_artifacts(
+                    db, symbol, interval, df, feature_frame, metrics
+                )
+            except Exception:
+                await _safe_rollback(db)
+                logger.exception("Could not persist training artifacts for %s %s", symbol, interval)
 
         return metrics
 

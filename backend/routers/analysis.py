@@ -4,9 +4,10 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from auth import get_current_user
-from models import Prediction, User
+from models import Instrument, ModelRun, Prediction, User
 from services.data_fetcher import get_instrument_id
 from services.ml_model import ml_model
+from sqlalchemy import select
 
 router = APIRouter()
 
@@ -15,6 +16,41 @@ class TrainRequest(BaseModel):
     symbol: str
     interval: str = "1d"
     period: str = "2y"
+
+
+@router.get("/model-runs")
+async def model_runs(
+    symbol: str | None = Query(None),
+    interval: str | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    statement = (
+        select(ModelRun, Instrument.symbol)
+        .join(Instrument, Instrument.instrument_id == ModelRun.instrument_id)
+        .order_by(ModelRun.created_at.desc(), ModelRun.run_id.desc())
+        .limit(limit)
+    )
+    if symbol:
+        statement = statement.where(Instrument.symbol == symbol.upper())
+    if interval:
+        statement = statement.where(ModelRun.interval == interval)
+    rows = (await db.execute(statement)).all()
+    return [
+        {
+            "run_id": run.run_id,
+            "model_name": run.model_name,
+            "model_version": run.model_version,
+            "dataset_version": run.dataset_version,
+            "symbol": instrument_symbol,
+            "instrument_id": run.instrument_id,
+            "interval": run.interval,
+            "metrics": run.metrics,
+            "created_at": run.created_at,
+        }
+        for run, instrument_symbol in rows
+    ]
 
 
 @router.post("/train")

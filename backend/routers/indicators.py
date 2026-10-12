@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
@@ -5,6 +7,9 @@ from auth import get_current_user
 from models import User
 from services.data_fetcher import fetch_and_store
 from services.indicators import compute_all
+from services.persistence import persist_indicators
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -41,6 +46,11 @@ async def get_indicators(
         raise HTTPException(status_code=404, detail=f"No market data found for {symbol}")
 
     result = compute_all(df, selected)
+    try:
+        await persist_indicators(db, symbol, interval, result)
+    except Exception:
+        await db.rollback()
+        logger.exception("Could not persist indicators for %s %s", symbol, interval)
     return {
         "symbol": symbol,
         "interval": interval,

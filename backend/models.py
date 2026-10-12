@@ -1,7 +1,7 @@
 """
 models.py
 ---------
-The 6 tables required by the project specification (ERD):
+The project tables required by the specification (ERD):
 
     users 1---N risk_records N---1 instruments
     instruments 1---N market_data / indicators / predictions
@@ -20,6 +20,7 @@ Prices use Float (not Decimal) because pandas/scikit-learn work on floats.
 from datetime import datetime
 
 from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -121,3 +122,33 @@ class RiskRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     user: Mapped["User"] = relationship(back_populates="risk_records")
+
+
+class Feature(Base):
+    """Finite model features for one instrument, interval, and bar."""
+    __tablename__ = "features"
+
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.instrument_id"), primary_key=True
+    )
+    interval: Mapped[str] = mapped_column(String(10), primary_key=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    features: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ModelRun(Base):
+    """Audit metadata and evaluation metrics for one completed model training run."""
+    __tablename__ = "model_runs"
+
+    run_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    model_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    model_version: Mapped[str] = mapped_column(String(50), nullable=False)
+    dataset_version: Mapped[str] = mapped_column(Text, nullable=False)
+    instrument_id: Mapped[int] = mapped_column(
+        ForeignKey("instruments.instrument_id"), index=True, nullable=False
+    )
+    interval: Mapped[str] = mapped_column(String(10), nullable=False, index=True)
+    metrics: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
