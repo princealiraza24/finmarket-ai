@@ -6,6 +6,7 @@ import CandlestickChart from '../components/CandlestickChart'
 import IndicatorPanel from '../components/IndicatorPanel'
 import SignalPanel from '../components/SignalPanel'
 import RiskCalculator from '../components/RiskCalculator'
+import AlertsPanel from '../components/AlertsPanel'
 import { LogOut, TrendingUp } from 'lucide-react'
 
 const INTERVALS = ['1d', '1h', '15m', '5m']
@@ -99,6 +100,13 @@ export default function Dashboard() {
               </span>
             </div>
 
+                       <button onClick={() => navigate('/backtest')} style={{
+              display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px',
+              borderRadius: 6, border: 'none', backgroundColor: 'var(--color-accent)',
+              color: 'white', cursor: 'pointer', fontSize: 13, fontWeight: 600,
+            }}>
+              Backtester →
+            </button>
             <button onClick={handleLogout} style={{
               display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px',
               borderRadius: 6, border: '1px solid var(--color-border)', backgroundColor: 'transparent',
@@ -206,6 +214,7 @@ export default function Dashboard() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12, overflowY: 'auto', minHeight: 0 }}>
               <SignalPanel symbol={selectedSymbol} interval={selectedInterval} />
               <RiskCalculator symbol={selectedSymbol} interval={selectedInterval} />
+              <AlertsPanel symbol={selectedSymbol} interval={selectedInterval} />
             </div>
           </div>
         </main>

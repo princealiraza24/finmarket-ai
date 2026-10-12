@@ -29,6 +29,7 @@ if not database_name.endswith("_test"):
 
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ.setdefault("SECRET_KEY", "test-only-secret-key-with-at-least-32-bytes")
+os.environ.setdefault("ALERT_CHECKER_ENABLED", "false")
 
 from database import Base, get_db  # noqa: E402
 from main import app  # noqa: E402

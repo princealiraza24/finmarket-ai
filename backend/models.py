@@ -19,7 +19,7 @@ Prices use Float (not Decimal) because pandas/scikit-learn work on floats.
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Integer, String, func
+from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -36,6 +36,7 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     risk_records: Mapped[list["RiskRecord"]] = relationship(back_populates="user")
+    alerts: Mapped[list["Alert"]] = relationship(back_populates="user")
 
 
 class Instrument(Base):
@@ -45,6 +46,27 @@ class Instrument(Base):
     symbol: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
     asset_class: Mapped[str] = mapped_column(String(30), nullable=False)  # forex/commodities/stocks
     provider: Mapped[str] = mapped_column(String(40), default="yahoo")
+    alerts: Mapped[list["Alert"]] = relationship(back_populates="instrument")
+
+
+class Alert(Base):
+    """A user-owned price or RSI condition evaluated by the alert checker."""
+    __tablename__ = "alerts"
+
+    alert_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.user_id"), index=True)
+    instrument_id: Mapped[int] = mapped_column(ForeignKey("instruments.instrument_id"), index=True)
+    alert_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    interval: Mapped[str] = mapped_column(String(10), nullable=False, default="1d")
+    message: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    triggered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    triggered_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    user: Mapped["User"] = relationship(back_populates="alerts")
+    instrument: Mapped["Instrument"] = relationship(back_populates="alerts")
 
 
 class MarketData(Base):
