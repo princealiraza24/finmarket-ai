@@ -7,6 +7,14 @@ from auth import get_current_user
 from models import Instrument, ModelRun, Prediction, User
 from services.data_fetcher import get_instrument_id
 from services.ml_model import ml_model
+from services.model_comparison import (
+    ComparisonInProgress,
+    ComparisonServiceError,
+    EvaluationTimeout,
+    InsufficientDataError,
+    compare_models,
+    get_latest_comparison,
+)
 from sqlalchemy import select
 
 router = APIRouter()
@@ -29,6 +37,7 @@ async def model_runs(
     statement = (
         select(ModelRun, Instrument.symbol)
         .join(Instrument, Instrument.instrument_id == ModelRun.instrument_id)
+        .where(~ModelRun.model_name.like("compare:%"))
         .order_by(ModelRun.created_at.desc(), ModelRun.run_id.desc())
         .limit(limit)
     )
@@ -51,6 +60,58 @@ async def model_runs(
         }
         for run, instrument_symbol in rows
     ]
+
+
+@router.post("/compare/{symbol}")
+async def compare(
+    symbol: str,
+    interval: str = Query("1d"),
+    period: str | None = Query(None),
+    n_splits: int = Query(5, ge=3, le=10),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    symbol = symbol.upper()
+    try:
+        return await compare_models(db, symbol, interval, period, n_splits)
+    except ComparisonInProgress as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except InsufficientDataError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Insufficient data for n_splits={exc.n_splits}: required rows "
+                f"{exc.required_rows}, available rows {exc.available_rows}. "
+                "Try a longer period or fewer splits."
+            ),
+        )
+    except EvaluationTimeout as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+    except ComparisonServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    except Exception as exc:
+        await db.rollback()
+        raise HTTPException(status_code=500, detail=f"Comparison storage failed: {exc}")
+
+
+@router.get("/compare/{symbol}/latest")
+async def latest_comparison(
+    symbol: str,
+    interval: str = Query("1d"),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    symbol = symbol.upper()
+    try:
+        result = await get_latest_comparison(db, symbol, interval)
+    except ComparisonServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    if result is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No complete comparison exists for {symbol} at interval {interval}",
+        )
+    return result
 
 
 @router.post("/train")
