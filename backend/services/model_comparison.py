@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -12,7 +13,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models import Instrument, ModelRun
-from services.data_fetcher import ALL_SYMBOLS, _MAX_RANGE_PER_INTERVAL, fetch_and_store
+from services.data_fetcher import (
+    ALL_SYMBOLS,
+    INTRADAY_INTERVALS,
+    _MAX_RANGE_PER_INTERVAL,
+    _PERIOD_SPAN,
+    fetch_and_store,
+)
 from services.ml_model import _engineer_features
 from services.model_evaluation import (
     EvaluationTimeout,
@@ -22,6 +29,9 @@ from services.model_evaluation import (
 
 COMPARISON_PREFIX = "compare:"
 MODEL_VERSION = "comparison_v1"
+logger = logging.getLogger(__name__)
+ALLOWED_INTERVALS = frozenset({"1d", *INTRADAY_INTERVALS, *_MAX_RANGE_PER_INTERVAL})
+ALLOWED_PERIODS = frozenset(_PERIOD_SPAN)
 _locks: dict[str, asyncio.Lock] = {}
 
 
@@ -128,6 +138,16 @@ async def compare_models(
         raise ComparisonServiceError(f"Unknown symbol: {symbol}", 404)
     if not 3 <= n_splits <= 10:
         raise ComparisonServiceError("n_splits must be between 3 and 10", 422)
+    if interval not in ALLOWED_INTERVALS:
+        allowed = ", ".join(sorted(ALLOWED_INTERVALS))
+        raise ComparisonServiceError(
+            f"Invalid interval {interval}. Allowed values: {allowed}", 422
+        )
+    if period is not None and period not in ALLOWED_PERIODS:
+        allowed = ", ".join(sorted(ALLOWED_PERIODS))
+        raise ComparisonServiceError(
+            f"Invalid period {period}. Allowed values: {allowed}", 422
+        )
 
     selected_period = period or default_period(interval)
     lock = _lock_for(symbol, interval)
@@ -135,7 +155,18 @@ async def compare_models(
         raise ComparisonInProgress(symbol, interval)
 
     async with lock:
-        df = await fetch_and_store(symbol, interval, selected_period, db)
+        try:
+            df = await fetch_and_store(symbol, interval, selected_period, db)
+        except Exception as exc:
+            await db.rollback()
+            logger.exception(
+                "Market data load failed for %s at interval %s",
+                symbol,
+                interval,
+            )
+            raise ComparisonServiceError(
+                "Could not load market data", 502
+            ) from exc
         feature_frame, labels = _engineer_features(df)
         comparison_id = str(uuid.uuid4())
         evaluation = await asyncio.to_thread(

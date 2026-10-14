@@ -107,22 +107,32 @@ async def test_comparison_does_not_pollute_model_runs(authenticated_client, larg
 
 @pytest.mark.asyncio
 async def test_comparison_commit_failure_rolls_back(
-    authenticated_client, db_session, monkeypatch
+    authenticated_client, db_session, monkeypatch, large_candles
 ):
+    original_commit = type(db_session).commit
     commit_calls = 0
 
-    async def fail_commit(self):
+    async def fail_model_run_commit(self):
         nonlocal commit_calls
-        commit_calls += 1
-        raise RuntimeError("commit failed")
+        if any(isinstance(item, ModelRun) for item in self.new):
+            commit_calls += 1
+            raise RuntimeError("commit failed")
+        return await original_commit(self)
 
-    monkeypatch.setattr(type(db_session), "commit", fail_commit)
+    monkeypatch.setattr(type(db_session), "commit", fail_model_run_commit)
     response = await authenticated_client.post(
         "/analysis/compare/AAPL?interval=1d&period=10y&n_splits=3"
     )
     assert response.status_code == 500
+    assert response.json()["detail"] == "Comparison failed unexpectedly"
+    assert "commit failed" not in response.text
     assert commit_calls == 1
-    assert await db_session.scalar(select(func.count()).select_from(ModelRun)) == 0
+    comparison_rows = await db_session.scalar(
+        select(func.count())
+        .select_from(ModelRun)
+        .where(ModelRun.model_name.like("compare:%"))
+    )
+    assert comparison_rows == 0
 
 
 @pytest.mark.asyncio
@@ -246,3 +256,137 @@ async def test_comparison_never_loads_or_saves_production_model(
         "/analysis/compare/AAPL?period=10y&n_splits=3"
     )
     assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_invalid_interval_is_rejected_before_market_data_load(
+    authenticated_client, monkeypatch
+):
+    fetch_calls = 0
+
+    async def fail_fetch(*args, **kwargs):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        raise AssertionError("market data should not be loaded")
+
+    monkeypatch.setattr(model_comparison, "fetch_and_store", fail_fetch)
+    response = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=invalid&period=1y&n_splits=3"
+    )
+    assert response.status_code == 422
+    assert "Allowed values" in response.json()["detail"]
+    assert fetch_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_invalid_period_is_rejected_before_market_data_load(
+    authenticated_client, monkeypatch
+):
+    fetch_calls = 0
+
+    async def fail_fetch(*args, **kwargs):
+        nonlocal fetch_calls
+        fetch_calls += 1
+        raise AssertionError("market data should not be loaded")
+
+    monkeypatch.setattr(model_comparison, "fetch_and_store", fail_fetch)
+    response = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=invalid&n_splits=3"
+    )
+    assert response.status_code == 422
+    assert "Allowed values" in response.json()["detail"]
+    assert fetch_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_market_data_failure_is_generic_and_stores_nothing(
+    authenticated_client, db_session, monkeypatch
+):
+    async def fail_fetch(*args, **kwargs):
+        raise RuntimeError("secret-market-data-detail")
+
+    monkeypatch.setattr(model_comparison, "fetch_and_store", fail_fetch)
+    response = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=1y&n_splits=3"
+    )
+    assert response.status_code == 502
+    assert "secret-market-data-detail" not in response.text
+    assert await db_session.scalar(select(func.count()).select_from(ModelRun)) == 0
+
+
+@pytest.mark.asyncio
+async def test_unexpected_evaluation_failure_is_generic_and_stores_nothing(
+    authenticated_client, db_session, monkeypatch, large_candles
+):
+    evaluation_calls = 0
+
+    def fail_evaluation(*args, **kwargs):
+        nonlocal evaluation_calls
+        evaluation_calls += 1
+        raise RuntimeError("secret-detail")
+
+    monkeypatch.setattr(model_comparison, "evaluate_models", fail_evaluation)
+    response = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=1y&n_splits=3"
+    )
+    assert response.status_code == 500
+    assert "secret-detail" not in response.text
+    assert evaluation_calls == 1
+    assert await db_session.scalar(select(func.count()).select_from(ModelRun)) == 0
+
+
+@pytest.mark.asyncio
+async def test_lock_is_released_after_market_data_failure(
+    authenticated_client, monkeypatch, large_candles
+):
+    original_fetch = model_comparison.fetch_and_store
+
+    async def fail_fetch(*args, **kwargs):
+        raise RuntimeError("temporary failure")
+
+    monkeypatch.setattr(model_comparison, "fetch_and_store", fail_fetch)
+    failed = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=1y&n_splits=3"
+    )
+    assert failed.status_code == 502
+    assert failed.json()["detail"] == "Could not load market data"
+    assert "temporary failure" not in failed.text
+
+    monkeypatch.setattr(model_comparison, "fetch_and_store", original_fetch)
+    recovered = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=10y&n_splits=3"
+    )
+    assert recovered.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_lock_is_released_after_unexpected_evaluation_failure(
+    authenticated_client, monkeypatch, large_candles
+):
+    original_evaluate = model_comparison.evaluate_models
+    evaluation_calls = 0
+
+    def fail_evaluation(*args, **kwargs):
+        nonlocal evaluation_calls
+        evaluation_calls += 1
+        raise RuntimeError("temporary evaluation failure")
+
+    monkeypatch.setattr(model_comparison, "evaluate_models", fail_evaluation)
+    failed = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=10y&n_splits=3"
+    )
+    assert failed.status_code == 500
+    assert failed.json()["detail"] == "Comparison failed unexpectedly"
+    assert "temporary evaluation failure" not in failed.text
+    assert evaluation_calls == 1
+
+    monkeypatch.setattr(model_comparison, "evaluate_models", original_evaluate)
+    recovered = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=10y&n_splits=3"
+    )
+    assert recovered.status_code == 200
+
+
+def test_default_period_is_allowed_for_every_interval():
+    for interval in model_comparison.ALLOWED_INTERVALS:
+        assert model_comparison.default_period(interval) in model_comparison.ALLOWED_PERIODS

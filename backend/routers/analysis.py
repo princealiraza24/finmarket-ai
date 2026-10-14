@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -18,6 +19,7 @@ from services.model_comparison import (
 from sqlalchemy import select
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class TrainRequest(BaseModel):
@@ -89,9 +91,14 @@ async def compare(
         raise HTTPException(status_code=504, detail=str(exc))
     except ComparisonServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
-    except Exception as exc:
+    except Exception:
+        logger.exception(
+            "Unexpected comparison failure for %s at interval %s",
+            symbol,
+            interval,
+        )
         await db.rollback()
-        raise HTTPException(status_code=500, detail=f"Comparison storage failed: {exc}")
+        raise HTTPException(status_code=500, detail="Comparison failed unexpectedly")
 
 
 @router.get("/compare/{symbol}/latest")
