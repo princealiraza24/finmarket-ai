@@ -41,5 +41,17 @@ function errorMessage(err, fallback = 'Something went wrong') {
   return detail || fallback
 }
 
+function getLatestComparison(symbol, interval = '1d') {
+  return client.get(`/analysis/compare/${encodeURIComponent(symbol)}/latest`, {
+    params: { interval },
+  })
+}
+
+function runComparison(symbol, interval = '1d', nSplits = 5) {
+  return client.post(`/analysis/compare/${encodeURIComponent(symbol)}`, null, {
+    params: { interval, n_splits: nSplits },
+  })
+}
+
 export default client
-export { BASE_URL, errorMessage }
+export { BASE_URL, errorMessage, getLatestComparison, runComparison }

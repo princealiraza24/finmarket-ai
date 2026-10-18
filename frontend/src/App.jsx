@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import Backtest from './pages/Backtest'
+import ModelPerformance from './pages/ModelPerformance'
 import ErrorBoundary from './components/ErrorBoundary'
 
 function ProtectedRoute({ children }) {
@@ -30,6 +31,14 @@ export default function App() {
             element={
               <ProtectedRoute>
                 <Backtest />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/model-performance"
+            element={
+              <ProtectedRoute>
+                <ModelPerformance />
               </ProtectedRoute>
             }
           />

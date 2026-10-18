@@ -100,12 +100,19 @@ export default function Dashboard() {
               </span>
             </div>
 
-                       <button onClick={() => navigate('/backtest')} style={{
+            <button onClick={() => navigate('/backtest')} style={{
               display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px',
               borderRadius: 6, border: 'none', backgroundColor: 'var(--color-accent)',
               color: 'white', cursor: 'pointer', fontSize: 13, fontWeight: 600,
             }}>
               Backtester →
+            </button>
+            <button onClick={() => navigate('/model-performance')} style={{
+              display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px',
+              borderRadius: 6, border: '1px solid var(--color-border)', backgroundColor: 'transparent',
+              color: 'var(--color-text-primary)', cursor: 'pointer', fontSize: 13, fontWeight: 600,
+            }}>
+              Model Performance
             </button>
             <button onClick={handleLogout} style={{
               display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px',
