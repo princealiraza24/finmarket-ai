@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import func, select
 
 from models import ModelRun
+from services import data_fetcher
 from services import model_comparison
 from services.model_evaluation import minimum_rows_required
 from services.ml_model import ml_model
@@ -92,6 +93,28 @@ async def test_comparison_persists_four_rows_and_latest(
     assert {model["run_id"] for model in latest.json()["models"]} == {
         model["run_id"] for model in payload["models"]
     }
+
+
+@pytest.mark.asyncio
+async def test_comparison_uses_full_stored_history_when_fetch_result_is_trimmed(
+    authenticated_client, db_session, monkeypatch, large_candles
+):
+    stored = await data_fetcher.fetch_and_store("AAPL", "1d", "10y", db_session)
+    assert len(stored) == len(large_candles)
+
+    async def trimmed_fetch(*args, **kwargs):
+        return large_candles.tail(60).reset_index(drop=True)
+
+    monkeypatch.setattr(model_comparison, "fetch_and_store", trimmed_fetch)
+    response = await authenticated_client.post(
+        "/analysis/compare/AAPL?interval=1d&period=10y&n_splits=3"
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    expected_frame, _ = model_comparison._engineer_features(large_candles)
+    assert payload["rows_used"] == len(expected_frame)
+    assert payload["rows_used"] > 60
 
 
 @pytest.mark.asyncio

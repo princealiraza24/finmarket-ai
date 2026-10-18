@@ -18,7 +18,9 @@ from services.data_fetcher import (
     INTRADAY_INTERVALS,
     _MAX_RANGE_PER_INTERVAL,
     _PERIOD_SPAN,
+    _load_from_db,
     fetch_and_store,
+    get_instrument_id,
 )
 from services.ml_model import _engineer_features
 from services.model_evaluation import (
@@ -167,6 +169,11 @@ async def compare_models(
             raise ComparisonServiceError(
                 "Could not load market data", 502
             ) from exc
+        instrument_id = await get_instrument_id(symbol, db)
+        if instrument_id is not None:
+            stored_df = await _load_from_db(instrument_id, interval, db)
+            if len(stored_df) > len(df):
+                df = stored_df
         feature_frame, labels = _engineer_features(df)
         comparison_id = str(uuid.uuid4())
         evaluation = await asyncio.to_thread(
